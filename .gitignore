@@ -24,3 +24,8 @@ dist/
 .generated_files/
 nbproject/private/
 nbproject/Makefile-local-*.mk
+
+**/nbproject/private/
+**/nbproject/Makefile-*.mk
+**/nbproject/Package-*.bash
+
