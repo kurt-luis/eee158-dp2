@@ -8,6 +8,7 @@
       <itemPath>sys_tick.h</itemPath>
       <itemPath>stepper_drive.h</itemPath>
       <itemPath>adc_ctrl.h</itemPath>
+      <itemPath>ntrip_mon.h</itemPath>
     </logicalFolder>
     <logicalFolder name="ExternalFiles"
                    displayName="Important Files"
@@ -25,6 +26,7 @@
       <itemPath>sys_tick.c</itemPath>
       <itemPath>stepper_drive.c</itemPath>
       <itemPath>adc_ctrl.c</itemPath>
+      <itemPath>ntrip_mon.c</itemPath>
     </logicalFolder>
   </logicalFolder>
   <sourceRootList>
