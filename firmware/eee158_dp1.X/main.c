@@ -87,6 +87,12 @@ int main(void) {
 
         uint8_t is_tripped = ntrip_is_tripped();
 
+        uint16_t raw_adc = adc_read();
+        uint16_t adc_diff = (raw_adc > stable_adc_val) ? (raw_adc - stable_adc_val) : (stable_adc_val - raw_adc);
+        if (adc_diff >= 5U) {
+            stable_adc_val = raw_adc;
+        }
+
         uint8_t pb_cnano_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_PB_CNANO) == 0);
         uint8_t sw1_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_LOCAL_CCW) == 0);
         uint8_t sw3_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_LOCAL_CW) == 0);
@@ -134,14 +140,6 @@ int main(void) {
             if (local_state == LOCAL_OFF) {
                 target_freq_hz = 0;
             } else {
-                uint16_t raw_adc = adc_read();
-
-                uint16_t diff = (raw_adc > stable_adc_val) ? (raw_adc - stable_adc_val) : (stable_adc_val - raw_adc);
-
-                if (diff >= 5) {
-                    stable_adc_val = raw_adc;
-                }
-
                 if (current_dir != desired_dir) {
                     target_freq_hz = 0;
 
@@ -178,6 +176,44 @@ int main(void) {
             }
         }
 
+        usart_telemetry_t telemetry;
+        uint32_t user_freq_hz = calculate_target_speed(stable_adc_val);
+        int32_t effective_freq_hz = (current_freq_hz > 0 && current_freq_hz < 20) ? 0 : current_freq_hz;
+        int8_t ramped_mag = (int8_t)((effective_freq_hz + 5L) / 10L);
+        uint8_t dir_is_ccw = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1U : 0U;
+        uint8_t drv_enabled = (PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) ? 1U : 0U;
+
+        telemetry.controlMode = (current_mode == MODE_TRIPPED) ? USART_CTRL_TRIPPED : USART_CTRL_LOCAL;
+
+        if (local_state == LOCAL_CW) {
+            telemetry.dirSetpoint = USART_DIR_CW;
+        } else if (local_state == LOCAL_CCW) {
+            telemetry.dirSetpoint = USART_DIR_CCW;
+        } else {
+            telemetry.dirSetpoint = USART_DIR_OFF;
+        }
+
+        telemetry.tripReason = (current_mode == MODE_TRIPPED) ? USART_TRIP_EXTERNAL : USART_TRIP_NONE;
+        telemetry.speedSetpointPct = (uint8_t)((user_freq_hz + 5UL) / 10UL);
+
+        if ((current_mode == MODE_TRIPPED) || (effective_freq_hz == 0)) {
+            telemetry.rampedSpeedPct = 0;
+        } else {
+            telemetry.rampedSpeedPct = dir_is_ccw ? ramped_mag : (int8_t)(-ramped_mag);
+        }
+
+        if ((current_mode == MODE_TRIPPED) || (drv_enabled == 0U)) {
+            telemetry.actualDir = USART_DIR_OFF;
+        } else if (effective_freq_hz == 0) {
+            telemetry.actualDir = USART_DIR_ZERO_SPEED;
+        } else {
+            telemetry.actualDir = dir_is_ccw ? USART_DIR_CCW : USART_DIR_CW;
+        }
+
+        telemetry.feedbackValid = 0U;
+        telemetry.speedFeedbackPct = 0;
+
+        usart_ui_update_telemetry(&telemetry);
         usart_ui_service(current_ticks);
         pb_cnano_last = pb_cnano_curr;
     }
