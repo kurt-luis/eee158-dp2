@@ -62,6 +62,7 @@ void ntrip_mon_init(void) {
         (EIC_SEC_REGS->EIC_CONFIG0 & ~(EIC_CONFIG0_SENSE6_Msk | EIC_CONFIG0_FILTEN6_Msk)) |
         EIC_CONFIG0_SENSE6_HIGH;
     EIC_SEC_REGS->EIC_EVCTRL |= EIC_EVCTRL_EXTINTEO6_Msk;
+    EIC_SEC_REGS->EIC_ASYNCH |= (1UL << 6);
 
     EIC_SEC_REGS->EIC_CTRLA |= EIC_CTRLA_ENABLE_Msk;
     while (EIC_SEC_REGS->EIC_SYNCBUSY & EIC_SYNCBUSY_ENABLE_Msk);
@@ -98,27 +99,20 @@ void ntrip_mon_init(void) {
 }
 
 uint8_t ntrip_is_tripped(void) {
-    uint8_t healthy;
-    uint8_t has_tick;
-    uint32_t last_tick;
-    uint32_t now;
+    uint8_t tripped = 0U;
 
     __disable_irq();
-    healthy = ntrip_healthy;
-    has_tick = has_valid_tick;
-    last_tick = last_valid_tick;
-    now = sys_ticks;
+    if (!ntrip_healthy || !has_valid_tick) {
+        tripped = 1U;
+    } else if ((uint32_t)(sys_ticks - last_valid_tick) >= NTRIP_TIMEOUT_MS) {
+        ntrip_healthy = 0;
+        has_valid_tick = 0;
+        good_count = 0;
+        tripped = 1U;
+    }
     __enable_irq();
 
-    if (!healthy || !has_tick) {
-        return 1U;
-    }
-
-    if ((uint32_t)(now - last_tick) >= NTRIP_TIMEOUT_MS) {
-        return 1U;
-    }
-
-    return 0U;
+    return tripped;
 }
 
 void TC2_Handler(void) {

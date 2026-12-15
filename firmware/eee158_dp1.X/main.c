@@ -127,7 +127,7 @@ int main(void) {
             }
 
             uint8_t current_dir = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1 : 0;
-            uint8_t desired_dir = (local_state == LOCAL_CW) ? 1 : 0;
+            uint8_t desired_dir = (local_state == LOCAL_CCW) ? 1 : 0;
 
             if (local_state == LOCAL_OFF) {
                 target_freq_hz = 0;
