@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define TEST_NTRIP_LOOPBACK   1
+#define TEST_NTRIP_LOOPBACK   0
 
 #define NTRIP_THIGH_MIN_TICKS 678U
 #define NTRIP_THIGH_MAX_TICKS 749U

@@ -10,6 +10,7 @@
       <itemPath>adc_ctrl.h</itemPath>
       <itemPath>ntrip_mon.h</itemPath>
       <itemPath>usart_ui.h</itemPath>
+      <itemPath>i2c_ctrl.h</itemPath>
     </logicalFolder>
     <logicalFolder name="ExternalFiles"
                    displayName="Important Files"
@@ -29,6 +30,7 @@
       <itemPath>adc_ctrl.c</itemPath>
       <itemPath>ntrip_mon.c</itemPath>
       <itemPath>usart_ui.c</itemPath>
+      <itemPath>i2c_ctrl.c</itemPath>
     </logicalFolder>
   </logicalFolder>
   <sourceRootList>

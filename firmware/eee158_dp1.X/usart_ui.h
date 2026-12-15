@@ -10,7 +10,8 @@
 
 typedef enum {
     USART_CTRL_TRIPPED = 0U,
-    USART_CTRL_LOCAL = 1U
+    USART_CTRL_LOCAL = 1U,
+    USART_CTRL_REMOTE = 2U
 } usart_ctrl_mode_t;
 
 typedef enum {
@@ -38,9 +39,12 @@ typedef struct {
 
 void usart_ui_init(void);
 void usart_ui_update_telemetry(const usart_telemetry_t *telemetry);
+void usart_ui_set_remote_mode(uint8_t isRemote);
 void usart_ui_service(uint32_t currentTick);
 void usart_ui_request_banner(void);
 uint8_t usart_ui_tx_busy(void);
 uint8_t usart_ui_is_present(void);
+uint8_t usart_ui_is_remote_input_allowed(void);
+uint8_t usart_ui_pop_remote_byte(uint8_t *outByte);
 
 #endif
