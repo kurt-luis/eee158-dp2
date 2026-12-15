@@ -5,6 +5,7 @@
 #include "stepper_drive.h"
 #include "adc_ctrl.h"
 #include "ntrip_mon.h"
+#include "usart_ui.h"
 
 typedef enum {
     MODE_TRIPPED,
@@ -55,6 +56,7 @@ int main(void) {
     stepper_init();
     adc_init();
     ntrip_mon_init();
+    usart_ui_init();
     __enable_irq();
 
     system_mode_t current_mode = MODE_TRIPPED;
@@ -176,6 +178,7 @@ int main(void) {
             }
         }
 
+        usart_ui_service();
         pb_cnano_last = pb_cnano_curr;
     }
     return 0;

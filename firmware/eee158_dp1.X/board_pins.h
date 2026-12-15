@@ -16,6 +16,8 @@
 
 #define PIN_LOCAL_SET    (1UL << 2)
 #define PIN_STAT_LED_B   (1UL << 3)
+#define PIN_CDC_TX       (1UL << 8)
+#define PIN_CDC_RX       (1UL << 9)
 #define PIN_DRV_nTRIP    (1UL << 22)
 #define PIN_DRV_EN       (1UL << 23)
 
