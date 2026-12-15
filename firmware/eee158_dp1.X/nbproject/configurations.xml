@@ -8,6 +8,8 @@
       <itemPath>sys_tick.h</itemPath>
       <itemPath>stepper_drive.h</itemPath>
       <itemPath>adc_ctrl.h</itemPath>
+      <itemPath>ntrip_mon.h</itemPath>
+      <itemPath>usart_ui.h</itemPath>
     </logicalFolder>
     <logicalFolder name="ExternalFiles"
                    displayName="Important Files"
@@ -25,6 +27,8 @@
       <itemPath>sys_tick.c</itemPath>
       <itemPath>stepper_drive.c</itemPath>
       <itemPath>adc_ctrl.c</itemPath>
+      <itemPath>ntrip_mon.c</itemPath>
+      <itemPath>usart_ui.c</itemPath>
     </logicalFolder>
   </logicalFolder>
   <sourceRootList>
@@ -245,6 +249,16 @@
         <property key="stack-smashing" value=""/>
         <property key="wpo-lto" value="false"/>
       </C32Global>
+      <Tool>
+        <property key="memories.programmemory.ranges" value="0-7ffff"/>
+        <property key="programmerToGoFilePath"
+                  value="C:/Users/Acer/Documents/eee158-dp2/firmware/eee158_dp1.X/debug/default/eee158_dp1_ptg"/>
+      </Tool>
+      <nEdbgTool>
+        <property key="memories.programmemory.ranges" value="0-7ffff"/>
+        <property key="programmerToGoFilePath"
+                  value="C:/Users/Acer/Documents/eee158-dp2/firmware/eee158_dp1.X/debug/default/eee158_dp1_ptg"/>
+      </nEdbgTool>
     </conf>
   </confs>
 </configurationDescriptor>
