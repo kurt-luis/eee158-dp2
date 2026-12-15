@@ -34,8 +34,13 @@ static volatile uint8_t usart_rxHead = 0U;
 static volatile uint8_t usart_rxTail = 0U;
 
 static uint8_t usart_refreshPending = 0U;
+static uint8_t usart_terminalPresent = 0U;
+static uint32_t usart_lastRxTick = 0U;
 
 static void usart_tx_enqueue_str(const char *str) {
+    if (usart_terminalPresent == 0U) {
+        return;
+    }
     while (*str != '\0') {
         uint16_t nextHead = (uint16_t)((usart_txHead + 1U) & USART_TX_BUF_MASK);
         if (nextHead == usart_txTail) {
@@ -62,6 +67,8 @@ void usart_ui_init(void) {
     usart_rxHead = 0U;
     usart_rxTail = 0U;
     usart_refreshPending = 0U;
+    usart_terminalPresent = 0U;
+    usart_lastRxTick = 0U;
 
     MCLK_REGS->MCLK_APBCMASK |= MCLK_APBCMASK_SERCOM3_Msk;
 
@@ -114,23 +121,43 @@ void usart_ui_init(void) {
 }
 
 void usart_ui_request_banner(void) {
-    usart_refreshPending = 1U;
+    if (usart_terminalPresent != 0U) {
+        usart_refreshPending = 1U;
+    }
 }
 
 uint8_t usart_ui_tx_busy(void) {
     return (usart_txHead != usart_txTail) ? 1U : 0U;
 }
 
-void usart_ui_service(void) {
+uint8_t usart_ui_is_present(void) {
+    return usart_terminalPresent;
+}
+
+void usart_ui_service(uint32_t currentTick) {
     uint8_t rxByte = 0U;
+
+    if ((usart_terminalPresent != 0U) &&
+        ((uint32_t)(currentTick - usart_lastRxTick) >= USART_ABSENCE_TIMEOUT_MS)) {
+        usart_terminalPresent = 0U;
+        usart_refreshPending = 0U;
+        SERCOM3_REGS->USART_INT.SERCOM_INTENCLR = SERCOM_USART_INT_INTENCLR_DRE_Msk;
+        __disable_irq();
+        usart_txTail = usart_txHead;
+        __enable_irq();
+    }
 
     while (usart_rx_pop(&rxByte)) {
         if (rxByte == USART_KEY_CTRL_E) {
+            usart_terminalPresent = 1U;
+            usart_lastRxTick = currentTick;
             usart_refreshPending = 1U;
+        } else if (usart_terminalPresent != 0U) {
+            usart_lastRxTick = currentTick;
         }
     }
 
-    if (usart_refreshPending && !usart_ui_tx_busy()) {
+    if ((usart_terminalPresent != 0U) && (usart_refreshPending != 0U) && !usart_ui_tx_busy()) {
         usart_refreshPending = 0U;
         usart_tx_enqueue_str(usart_banner);
     }

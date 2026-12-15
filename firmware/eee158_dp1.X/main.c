@@ -178,7 +178,7 @@ int main(void) {
             }
         }
 
-        usart_ui_service();
+        usart_ui_service(current_ticks);
         pb_cnano_last = pb_cnano_curr;
     }
     return 0;
