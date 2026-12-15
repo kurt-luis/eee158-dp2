@@ -9,6 +9,9 @@
 #include "i2c_ctrl.h"
 
 #define REMOTE_DEFAULT_SPEED_PCT    50U
+#define REMOTE_SPEED_MIN_PCT        0U
+#define REMOTE_SPEED_MAX_PCT        100U
+#define REMOTE_SPEED_STEP_PCT       10U
 #define REMOTE_ESC_TIMEOUT_MS       50UL
 #define REMOTE_ASCII_ESC            0x1BU
 #define REMOTE_ASCII_SPACE          0x20U
@@ -45,7 +48,9 @@ typedef enum {
     REMOTE_KEY_NONE = 0U,
     REMOTE_KEY_LEFT = 1U,
     REMOTE_KEY_RIGHT = 2U,
-    REMOTE_KEY_SPACE = 3U
+    REMOTE_KEY_SPACE = 3U,
+    REMOTE_KEY_UP = 4U,
+    REMOTE_KEY_DOWN = 5U
 } remote_key_t;
 
 typedef struct {
@@ -102,9 +107,13 @@ static remote_key_t remote_parser_feed(remote_parser_t *parser, uint8_t keyByte,
             parser->state = REMOTE_ESC_IDLE;
             return REMOTE_KEY_RIGHT;
         }
-        if ((keyByte == (uint8_t)'A') || (keyByte == (uint8_t)'B')) {
+        if (keyByte == (uint8_t)'A') {
             parser->state = REMOTE_ESC_IDLE;
-            return REMOTE_KEY_NONE;
+            return REMOTE_KEY_UP;
+        }
+        if (keyByte == (uint8_t)'B') {
+            parser->state = REMOTE_ESC_IDLE;
+            return REMOTE_KEY_DOWN;
         }
         if (keyByte == REMOTE_ASCII_ESC) {
             parser->state = REMOTE_ESC_PREFIX;
@@ -422,6 +431,18 @@ int main(void) {
                         motorCmd = MOTOR_CCW;
                     } else if (parsedKey == REMOTE_KEY_RIGHT) {
                         motorCmd = MOTOR_CW;
+                    } else if (parsedKey == REMOTE_KEY_UP) {
+                        if (remoteSpeedPct <= (REMOTE_SPEED_MAX_PCT - REMOTE_SPEED_STEP_PCT)) {
+                            remoteSpeedPct = (uint8_t)(remoteSpeedPct + REMOTE_SPEED_STEP_PCT);
+                        } else {
+                            remoteSpeedPct = REMOTE_SPEED_MAX_PCT;
+                        }
+                    } else if (parsedKey == REMOTE_KEY_DOWN) {
+                        if (remoteSpeedPct >= (REMOTE_SPEED_MIN_PCT + REMOTE_SPEED_STEP_PCT)) {
+                            remoteSpeedPct = (uint8_t)(remoteSpeedPct - REMOTE_SPEED_STEP_PCT);
+                        } else {
+                            remoteSpeedPct = REMOTE_SPEED_MIN_PCT;
+                        }
                     }
                 }
             } else {
