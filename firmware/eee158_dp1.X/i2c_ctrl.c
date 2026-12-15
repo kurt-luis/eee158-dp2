@@ -365,6 +365,10 @@ uint8_t i2c_ctrl_is_pressed(uint8_t btnMask) {
     return ((i2c_debouncedMask & btnMask) != 0U) ? 1U : 0U;
 }
 
+uint8_t i2c_ctrl_is_only_pressed(uint8_t btnMask) {
+    return ((btnMask != 0U) && (i2c_debouncedMask == btnMask)) ? 1U : 0U;
+}
+
 uint8_t i2c_ctrl_is_ready(void) {
     return i2c_ready;
 }

@@ -10,7 +10,8 @@
 
 typedef enum {
     MODE_TRIPPED,
-    MODE_LOCAL
+    MODE_LOCAL,
+    MODE_REMOTE
 } system_mode_t;
 
 typedef enum {
@@ -18,6 +19,70 @@ typedef enum {
     LOCAL_CW,
     LOCAL_CCW
 } local_state_t;
+
+typedef enum {
+    LED_RGB_OFF = 0U,
+    LED_RGB_GREEN = 1U,
+    LED_RGB_RED = 2U,
+    LED_RGB_ZERO_SPEED = 3U,
+    LED_RGB_REMOTE_ABSENT = 4U,
+    LED_RGB_REMOTE_PRESENT = 5U
+} led_rgb_mode_t;
+
+static void set_rgb_channels(uint8_t rOn, uint8_t gOn, uint8_t bOn) {
+    if (rOn != 0U) {
+        PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_STAT_LED_R;
+    } else {
+        PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_STAT_LED_R;
+    }
+    if (gOn != 0U) {
+        PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_STAT_LED_G;
+    } else {
+        PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_STAT_LED_G;
+    }
+    if (bOn != 0U) {
+        PORT_SEC_REGS->GROUP[1].PORT_OUTSET = PIN_STAT_LED_B;
+    } else {
+        PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_STAT_LED_B;
+    }
+}
+
+static void update_rgb_led(led_rgb_mode_t mode, uint32_t currentTicks, led_rgb_mode_t *lastMode, uint32_t *phaseStart) {
+    uint8_t halfPhase = (uint8_t)(currentTicks & 1UL);
+
+    if (mode != *lastMode) {
+        *lastMode = mode;
+        *phaseStart = currentTicks;
+    }
+
+    if (mode == LED_RGB_OFF) {
+        set_rgb_channels(0U, 0U, 0U);
+    } else if (mode == LED_RGB_GREEN) {
+        set_rgb_channels(0U, 1U, 0U);
+    } else if (mode == LED_RGB_RED) {
+        set_rgb_channels(1U, 0U, 0U);
+    } else if (mode == LED_RGB_ZERO_SPEED) {
+        if ((uint32_t)(currentTicks - *phaseStart) >= 1000UL) {
+            *phaseStart = currentTicks;
+        }
+        if ((uint32_t)(currentTicks - *phaseStart) < 750UL) {
+            set_rgb_channels(1U, 0U, 0U);
+        } else {
+            set_rgb_channels((halfPhase == 0U) ? 1U : 0U, (halfPhase != 0U) ? 1U : 0U, 0U);
+        }
+    } else if (mode == LED_RGB_REMOTE_ABSENT) {
+        if ((uint32_t)(currentTicks - *phaseStart) >= 1000UL) {
+            *phaseStart = currentTicks;
+        }
+        if ((uint32_t)(currentTicks - *phaseStart) < 500UL) {
+            set_rgb_channels(0U, 0U, 1U);
+        } else {
+            set_rgb_channels(0U, 0U, 0U);
+        }
+    } else if (mode == LED_RGB_REMOTE_PRESENT) {
+        set_rgb_channels(0U, (halfPhase == 0U) ? 1U : 0U, (halfPhase != 0U) ? 1U : 0U);
+    }
+}
 
 uint32_t calculate_target_speed(uint16_t adc_val) {
     if (adc_val < 128) return 0;
@@ -62,8 +127,11 @@ int main(void) {
 
     uint32_t last_blink_tick = 0;
     uint32_t last_ramp_tick = 0;
+    uint32_t rgb_phase_start = 0UL;
+    led_rgb_mode_t last_rgb_mode = LED_RGB_OFF;
 
     uint8_t sw2_last = 1U;
+    uint8_t joy_push_last = 1U;
     uint16_t stable_adc_val = 0;
 
     int32_t current_freq_hz = 0;
@@ -95,9 +163,21 @@ int main(void) {
         uint8_t sw2_curr = i2c_ctrl_is_pressed(I2C_BTN_SW2);
         uint8_t joy_left_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_LEFT);
         uint8_t joy_right_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_RIGHT);
+        uint8_t joy_push_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_PUSH);
 
         if (is_tripped) {
             current_mode = MODE_TRIPPED;
+        } else if ((current_mode != MODE_TRIPPED) &&
+                   (local_state == LOCAL_OFF) &&
+                   (current_freq_hz == 0) &&
+                   ((PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) == 0U) &&
+                   joy_push_curr && !joy_push_last &&
+                   i2c_ctrl_is_only_pressed(I2C_BTN_JOY_PUSH)) {
+            if (current_mode == MODE_LOCAL) {
+                current_mode = MODE_REMOTE;
+            } else {
+                current_mode = MODE_LOCAL;
+            }
         }
 
         if (current_mode == MODE_TRIPPED) {
@@ -106,8 +186,7 @@ int main(void) {
             target_freq_hz = 0;
             stepper_set_speed(0);
 
-            PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN | PIN_STAT_LED_B;
-            PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_STAT_LED_R | PIN_STAT_LED_G;
+            PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
 
             if (current_ticks - last_blink_tick >= 250) {
                 PORT_SEC_REGS->GROUP[0].PORT_OUTTGL = PIN_LED_CNANO;
@@ -163,13 +242,16 @@ int main(void) {
 
             if (local_state == LOCAL_OFF && current_freq_hz == 0) {
                 PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
-                PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_STAT_LED_R;
-                PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_STAT_LED_G;
             } else {
                 PORT_SEC_REGS->GROUP[1].PORT_OUTSET = PIN_DRV_EN;
-                PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_STAT_LED_G;
-                PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_STAT_LED_R;
             }
+        } else if (current_mode == MODE_REMOTE) {
+            PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
+            local_state = LOCAL_OFF;
+            current_freq_hz = 0;
+            target_freq_hz = 0;
+            stepper_set_speed(0);
+            PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
         }
 
         usart_telemetry_t telemetry;
@@ -179,7 +261,25 @@ int main(void) {
         uint8_t dir_is_ccw = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1U : 0U;
         uint8_t drv_enabled = (PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) ? 1U : 0U;
 
-        telemetry.controlMode = (current_mode == MODE_TRIPPED) ? USART_CTRL_TRIPPED : USART_CTRL_LOCAL;
+        led_rgb_mode_t rgb_mode = LED_RGB_OFF;
+        if (current_mode == MODE_TRIPPED) {
+            rgb_mode = LED_RGB_OFF;
+        } else if (drv_enabled != 0U) {
+            rgb_mode = (effective_freq_hz == 0) ? LED_RGB_ZERO_SPEED : LED_RGB_RED;
+        } else if (current_mode == MODE_REMOTE) {
+            rgb_mode = (usart_ui_is_present() != 0U) ? LED_RGB_REMOTE_PRESENT : LED_RGB_REMOTE_ABSENT;
+        } else {
+            rgb_mode = LED_RGB_GREEN;
+        }
+        update_rgb_led(rgb_mode, current_ticks, &last_rgb_mode, &rgb_phase_start);
+
+        if (current_mode == MODE_TRIPPED) {
+            telemetry.controlMode = USART_CTRL_TRIPPED;
+        } else if (current_mode == MODE_REMOTE) {
+            telemetry.controlMode = USART_CTRL_REMOTE;
+        } else {
+            telemetry.controlMode = USART_CTRL_LOCAL;
+        }
 
         if (local_state == LOCAL_CW) {
             telemetry.dirSetpoint = USART_DIR_CW;
@@ -212,6 +312,7 @@ int main(void) {
         usart_ui_update_telemetry(&telemetry);
         usart_ui_service(current_ticks);
         sw2_last = sw2_curr;
+        joy_push_last = joy_push_curr;
     }
     return 0;
 }

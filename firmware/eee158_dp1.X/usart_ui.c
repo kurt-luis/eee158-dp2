@@ -98,6 +98,9 @@ static const char *usart_ctrl_mode_str(usart_ctrl_mode_t mode) {
     if (mode == USART_CTRL_LOCAL) {
         return "Local";
     }
+    if (mode == USART_CTRL_REMOTE) {
+        return "Remote";
+    }
     return "Tripped";
 }
 

@@ -23,6 +23,7 @@ void i2c_ctrl_init(void);
 void i2c_ctrl_service(uint32_t currentTick);
 uint8_t i2c_ctrl_get_inputs(void);
 uint8_t i2c_ctrl_is_pressed(uint8_t btnMask);
+uint8_t i2c_ctrl_is_only_pressed(uint8_t btnMask);
 uint8_t i2c_ctrl_is_ready(void);
 
 #endif

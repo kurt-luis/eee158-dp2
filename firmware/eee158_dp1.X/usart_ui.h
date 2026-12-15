@@ -10,7 +10,8 @@
 
 typedef enum {
     USART_CTRL_TRIPPED = 0U,
-    USART_CTRL_LOCAL = 1U
+    USART_CTRL_LOCAL = 1U,
+    USART_CTRL_REMOTE = 2U
 } usart_ctrl_mode_t;
 
 typedef enum {
