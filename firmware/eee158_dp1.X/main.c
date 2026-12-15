@@ -6,6 +6,7 @@
 #include "adc_ctrl.h"
 #include "ntrip_mon.h"
 #include "usart_ui.h"
+#include "i2c_ctrl.h"
 
 typedef enum {
     MODE_TRIPPED,
@@ -35,15 +36,11 @@ void board_gpio_init(void) {
     PORT_SEC_REGS->GROUP[0].PORT_DIRSET = PIN_STAT_LED_R | PIN_STAT_LED_G | PIN_DRV_DIR | PIN_LED_CNANO | PIN_DRV_STEP;
     PORT_SEC_REGS->GROUP[1].PORT_DIRSET = PIN_STAT_LED_B | PIN_DRV_EN;
 
-    PORT_SEC_REGS->GROUP[0].PORT_DIRCLR = PIN_ENCFB_PA | PIN_ENCFB_PB | PIN_LOCAL_CCW | PIN_LOCAL_CW | PIN_PB_CNANO;
+    PORT_SEC_REGS->GROUP[0].PORT_DIRCLR = PIN_ENCFB_PA | PIN_ENCFB_PB | PIN_PB_CNANO;
     PORT_SEC_REGS->GROUP[1].PORT_DIRCLR = PIN_LOCAL_SET | PIN_DRV_nTRIP;
 
     PORT_SEC_REGS->GROUP[0].PORT_PINCFG[0] = PORT_PINCFG_INEN(1);
     PORT_SEC_REGS->GROUP[0].PORT_PINCFG[1] = PORT_PINCFG_INEN(1);
-
-    PORT_SEC_REGS->GROUP[0].PORT_PINCFG[12] = PORT_PINCFG_INEN(1) | PORT_PINCFG_PULLEN(1);
-    PORT_SEC_REGS->GROUP[0].PORT_PINCFG[13] = PORT_PINCFG_INEN(1) | PORT_PINCFG_PULLEN(1);
-    PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LOCAL_CCW | PIN_LOCAL_CW;
 
     PORT_SEC_REGS->GROUP[0].PORT_PINCFG[23] = PORT_PINCFG_INEN(1);
     PORT_SEC_REGS->GROUP[1].PORT_PINCFG[22] = PORT_PINCFG_INEN(1) | PORT_PINCFG_PULLEN(1);
@@ -57,6 +54,7 @@ int main(void) {
     adc_init();
     ntrip_mon_init();
     usart_ui_init();
+    i2c_ctrl_init();
     __enable_irq();
 
     system_mode_t current_mode = MODE_TRIPPED;
@@ -64,9 +62,8 @@ int main(void) {
 
     uint32_t last_blink_tick = 0;
     uint32_t last_ramp_tick = 0;
-    uint32_t pb_cnano_debounce = 0;
 
-    uint8_t pb_cnano_last = 1;
+    uint8_t sw2_last = 1U;
     uint16_t stable_adc_val = 0;
 
     int32_t current_freq_hz = 0;
@@ -93,9 +90,11 @@ int main(void) {
             stable_adc_val = raw_adc;
         }
 
-        uint8_t pb_cnano_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_PB_CNANO) == 0);
-        uint8_t sw1_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_LOCAL_CCW) == 0);
-        uint8_t sw3_curr = ((PORT_SEC_REGS->GROUP[0].PORT_IN & PIN_LOCAL_CW) == 0);
+        i2c_ctrl_service(current_ticks);
+
+        uint8_t sw2_curr = i2c_ctrl_is_pressed(I2C_BTN_SW2);
+        uint8_t joy_left_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_LEFT);
+        uint8_t joy_right_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_RIGHT);
 
         if (is_tripped) {
             current_mode = MODE_TRIPPED;
@@ -115,22 +114,19 @@ int main(void) {
                 last_blink_tick = current_ticks;
             }
 
-            if (pb_cnano_curr && !pb_cnano_last && !is_tripped) {
-                if (current_ticks - pb_cnano_debounce > 50) {
-                    current_mode = MODE_LOCAL;
-                    PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
-                    pb_cnano_debounce = current_ticks;
-                }
+            if (sw2_curr && !sw2_last && !is_tripped) {
+                current_mode = MODE_LOCAL;
+                PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
             }
 
         } else if (current_mode == MODE_LOCAL) {
             PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
 
-            if (pb_cnano_curr) {
+            if (sw2_curr) {
                 local_state = LOCAL_OFF;
-            } else if (sw1_curr && !sw3_curr) {
+            } else if (joy_left_curr && !joy_right_curr) {
                 local_state = LOCAL_CCW;
-            } else if (sw3_curr && !sw1_curr) {
+            } else if (joy_right_curr && !joy_left_curr) {
                 local_state = LOCAL_CW;
             }
 
@@ -215,7 +211,7 @@ int main(void) {
 
         usart_ui_update_telemetry(&telemetry);
         usart_ui_service(current_ticks);
-        pb_cnano_last = pb_cnano_curr;
+        sw2_last = sw2_curr;
     }
     return 0;
 }
