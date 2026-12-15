@@ -8,6 +8,11 @@
 #include "usart_ui.h"
 #include "i2c_ctrl.h"
 
+#define REMOTE_DEFAULT_SPEED_PCT    50U
+#define REMOTE_ESC_TIMEOUT_MS       50UL
+#define REMOTE_ASCII_ESC            0x1BU
+#define REMOTE_ASCII_SPACE          0x20U
+
 typedef enum {
     MODE_TRIPPED,
     MODE_LOCAL,
@@ -28,6 +33,116 @@ typedef enum {
     LED_RGB_REMOTE_ABSENT = 4U,
     LED_RGB_REMOTE_PRESENT = 5U
 } led_rgb_mode_t;
+
+typedef enum {
+    REMOTE_ESC_IDLE = 0U,
+    REMOTE_ESC_PREFIX = 1U,
+    REMOTE_ESC_FINAL = 2U,
+    REMOTE_ESC_CSI_SKIP = 3U
+} remote_esc_state_t;
+
+typedef enum {
+    REMOTE_KEY_NONE = 0U,
+    REMOTE_KEY_LEFT = 1U,
+    REMOTE_KEY_RIGHT = 2U,
+    REMOTE_KEY_SPACE = 3U
+} remote_key_t;
+
+typedef struct {
+    remote_esc_state_t state;
+    uint32_t lastByteTick;
+} remote_parser_t;
+
+static void remote_parser_reset(remote_parser_t *parser) {
+    parser->state = REMOTE_ESC_IDLE;
+    parser->lastByteTick = 0UL;
+}
+
+static void remote_parser_service_timeout(remote_parser_t *parser, uint32_t currentTicks) {
+    if ((parser->state != REMOTE_ESC_IDLE) &&
+        ((uint32_t)(currentTicks - parser->lastByteTick) >= REMOTE_ESC_TIMEOUT_MS)) {
+        parser->state = REMOTE_ESC_IDLE;
+    }
+}
+
+static remote_key_t remote_parser_feed(remote_parser_t *parser, uint8_t keyByte, uint32_t currentTicks) {
+    if (parser->state == REMOTE_ESC_IDLE) {
+        if (keyByte == REMOTE_ASCII_ESC) {
+            parser->state = REMOTE_ESC_PREFIX;
+            parser->lastByteTick = currentTicks;
+        } else if (keyByte == REMOTE_ASCII_SPACE) {
+            return REMOTE_KEY_SPACE;
+        }
+        return REMOTE_KEY_NONE;
+    }
+
+    if (parser->state == REMOTE_ESC_PREFIX) {
+        if ((keyByte == (uint8_t)'[') || (keyByte == (uint8_t)'O')) {
+            parser->state = REMOTE_ESC_FINAL;
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        if (keyByte == REMOTE_ASCII_ESC) {
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        parser->state = REMOTE_ESC_IDLE;
+        if (keyByte == REMOTE_ASCII_SPACE) {
+            return REMOTE_KEY_SPACE;
+        }
+        return REMOTE_KEY_NONE;
+    }
+
+    if (parser->state == REMOTE_ESC_FINAL) {
+        if (keyByte == (uint8_t)'D') {
+            parser->state = REMOTE_ESC_IDLE;
+            return REMOTE_KEY_LEFT;
+        }
+        if (keyByte == (uint8_t)'C') {
+            parser->state = REMOTE_ESC_IDLE;
+            return REMOTE_KEY_RIGHT;
+        }
+        if ((keyByte == (uint8_t)'A') || (keyByte == (uint8_t)'B')) {
+            parser->state = REMOTE_ESC_IDLE;
+            return REMOTE_KEY_NONE;
+        }
+        if (keyByte == REMOTE_ASCII_ESC) {
+            parser->state = REMOTE_ESC_PREFIX;
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        if ((keyByte >= 0x21U) && (keyByte <= 0x3FU)) {
+            parser->state = REMOTE_ESC_CSI_SKIP;
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        parser->state = REMOTE_ESC_IDLE;
+        if (keyByte == REMOTE_ASCII_SPACE) {
+            return REMOTE_KEY_SPACE;
+        }
+        return REMOTE_KEY_NONE;
+    }
+
+    if (parser->state == REMOTE_ESC_CSI_SKIP) {
+        if ((keyByte >= 0x21U) && (keyByte <= 0x3FU)) {
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        if (keyByte == REMOTE_ASCII_ESC) {
+            parser->state = REMOTE_ESC_PREFIX;
+            parser->lastByteTick = currentTicks;
+            return REMOTE_KEY_NONE;
+        }
+        parser->state = REMOTE_ESC_IDLE;
+        if (keyByte == REMOTE_ASCII_SPACE) {
+            return REMOTE_KEY_SPACE;
+        }
+        return REMOTE_KEY_NONE;
+    }
+
+    parser->state = REMOTE_ESC_IDLE;
+    return REMOTE_KEY_NONE;
+}
 
 static void set_rgb_channels(uint8_t rOn, uint8_t gOn, uint8_t bOn) {
     if (rOn != 0U) {
@@ -194,7 +309,9 @@ int main(void) {
     uint8_t sw2Last = 1U;
     uint8_t joyPushLast = 1U;
     uint16_t stableAdcVal = 0U;
-    uint8_t remoteSpeedPct = 0U;
+    uint8_t remoteSpeedPct = REMOTE_DEFAULT_SPEED_PCT;
+    remote_parser_t remoteParser;
+    remote_parser_reset(&remoteParser);
 
     int32_t currentFreqHz = 0;
     int32_t targetFreqHz = 0;
@@ -231,11 +348,13 @@ int main(void) {
                    i2c_ctrl_is_only_pressed(I2C_BTN_JOY_PUSH)) {
             if (currentMode == MODE_LOCAL) {
                 currentMode = MODE_REMOTE;
-                remoteSpeedPct = 0U;
+                remoteSpeedPct = REMOTE_DEFAULT_SPEED_PCT;
                 motorCmd = MOTOR_OFF;
+                remote_parser_reset(&remoteParser);
             } else {
                 currentMode = MODE_LOCAL;
                 motorCmd = MOTOR_OFF;
+                remote_parser_reset(&remoteParser);
             }
         }
 
@@ -253,7 +372,8 @@ int main(void) {
             motorCmd = MOTOR_OFF;
             currentFreqHz = 0;
             targetFreqHz = 0;
-            remoteSpeedPct = 0U;
+            remoteSpeedPct = REMOTE_DEFAULT_SPEED_PCT;
+            remote_parser_reset(&remoteParser);
             stepper_set_speed(0);
 
             PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
@@ -271,6 +391,7 @@ int main(void) {
 
         } else if (currentMode == MODE_LOCAL) {
             PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
+            remote_parser_reset(&remoteParser);
 
             if (sw2Curr) {
                 motorCmd = MOTOR_OFF;
@@ -291,10 +412,20 @@ int main(void) {
             PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
 
             if (usart_ui_is_remote_input_allowed() != 0U) {
-                uint8_t remoteKey = 0U;
-                while (usart_ui_pop_remote_byte(&remoteKey)) {
-                    (void)remoteKey;
+                remote_parser_service_timeout(&remoteParser, currentTicks);
+                uint8_t remoteByte = 0U;
+                while (usart_ui_pop_remote_byte(&remoteByte)) {
+                    remote_key_t parsedKey = remote_parser_feed(&remoteParser, remoteByte, currentTicks);
+                    if (parsedKey == REMOTE_KEY_SPACE) {
+                        motorCmd = MOTOR_OFF;
+                    } else if (parsedKey == REMOTE_KEY_LEFT) {
+                        motorCmd = MOTOR_CCW;
+                    } else if (parsedKey == REMOTE_KEY_RIGHT) {
+                        motorCmd = MOTOR_CW;
+                    }
                 }
+            } else {
+                remote_parser_reset(&remoteParser);
             }
 
             update_motor_drive(motorCmd,
