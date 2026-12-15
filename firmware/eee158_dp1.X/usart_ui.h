@@ -39,9 +39,12 @@ typedef struct {
 
 void usart_ui_init(void);
 void usart_ui_update_telemetry(const usart_telemetry_t *telemetry);
+void usart_ui_set_remote_mode(uint8_t isRemote);
 void usart_ui_service(uint32_t currentTick);
 void usart_ui_request_banner(void);
 uint8_t usart_ui_tx_busy(void);
 uint8_t usart_ui_is_present(void);
+uint8_t usart_ui_is_remote_input_allowed(void);
+uint8_t usart_ui_pop_remote_byte(uint8_t *outByte);
 
 #endif

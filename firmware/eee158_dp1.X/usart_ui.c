@@ -8,6 +8,8 @@
 #define USART_TX_BUF_MASK           (USART_TX_BUF_SIZE - 1U)
 #define USART_RX_BUF_SIZE           32U
 #define USART_RX_BUF_MASK           (USART_RX_BUF_SIZE - 1U)
+#define USART_REMOTE_BUF_SIZE       32U
+#define USART_REMOTE_BUF_MASK       (USART_REMOTE_BUF_SIZE - 1U)
 #define USART_VAL_WIDTH             17U
 
 #define ANSI_CLEAR_HOME             "\033[0m\033[2J\033[1;1H"
@@ -54,7 +56,12 @@ static volatile uint8_t usart_rxTail = 0U;
 
 static uint8_t usart_refreshPending = 0U;
 static uint8_t usart_terminalPresent = 0U;
+static uint8_t usart_remoteModeActive = 0U;
 static uint32_t usart_lastRxTick = 0U;
+
+static uint8_t usart_remoteBuf[USART_REMOTE_BUF_SIZE];
+static uint8_t usart_remoteHead = 0U;
+static uint8_t usart_remoteTail = 0U;
 
 static usart_telemetry_t usart_currTelemetry;
 static usart_telemetry_t usart_lastSentTelemetry;
@@ -245,6 +252,19 @@ static uint8_t usart_rx_pop(uint8_t *outByte) {
     return 1U;
 }
 
+static void usart_remote_clear(void) {
+    usart_remoteHead = 0U;
+    usart_remoteTail = 0U;
+}
+
+static void usart_remote_push(uint8_t keyByte) {
+    uint8_t nextHead = (uint8_t)((usart_remoteHead + 1U) & USART_REMOTE_BUF_MASK);
+    if (nextHead != usart_remoteTail) {
+        usart_remoteBuf[usart_remoteHead] = keyByte;
+        usart_remoteHead = nextHead;
+    }
+}
+
 void usart_ui_init(void) {
     usart_txHead = 0U;
     usart_txTail = 0U;
@@ -252,9 +272,11 @@ void usart_ui_init(void) {
     usart_rxTail = 0U;
     usart_refreshPending = 0U;
     usart_terminalPresent = 0U;
+    usart_remoteModeActive = 0U;
     usart_lastRxTick = 0U;
     usart_telemetrySent = 0U;
     usart_lastTelemetryTick = 0U;
+    usart_remote_clear();
 
     usart_currTelemetry.controlMode = USART_CTRL_TRIPPED;
     usart_currTelemetry.dirSetpoint = USART_DIR_OFF;
@@ -322,6 +344,14 @@ void usart_ui_update_telemetry(const usart_telemetry_t *telemetry) {
     }
 }
 
+void usart_ui_set_remote_mode(uint8_t isRemote) {
+    uint8_t active = (isRemote != 0U) ? 1U : 0U;
+    if ((active != usart_remoteModeActive) || (active == 0U)) {
+        usart_remoteModeActive = active;
+        usart_remote_clear();
+    }
+}
+
 void usart_ui_request_banner(void) {
     if (usart_terminalPresent != 0U) {
         usart_refreshPending = 1U;
@@ -336,6 +366,23 @@ uint8_t usart_ui_is_present(void) {
     return usart_terminalPresent;
 }
 
+uint8_t usart_ui_is_remote_input_allowed(void) {
+    return ((usart_terminalPresent != 0U) && (usart_remoteModeActive != 0U)) ? 1U : 0U;
+}
+
+uint8_t usart_ui_pop_remote_byte(uint8_t *outByte) {
+    if ((outByte == 0) || (usart_terminalPresent == 0U) || (usart_remoteModeActive == 0U)) {
+        usart_remote_clear();
+        return 0U;
+    }
+    if (usart_remoteTail == usart_remoteHead) {
+        return 0U;
+    }
+    *outByte = usart_remoteBuf[usart_remoteTail];
+    usart_remoteTail = (uint8_t)((usart_remoteTail + 1U) & USART_REMOTE_BUF_MASK);
+    return 1U;
+}
+
 void usart_ui_service(uint32_t currentTick) {
     uint8_t rxByte = 0U;
 
@@ -344,6 +391,7 @@ void usart_ui_service(uint32_t currentTick) {
         usart_terminalPresent = 0U;
         usart_refreshPending = 0U;
         usart_telemetrySent = 0U;
+        usart_remote_clear();
         SERCOM3_REGS->USART_INT.SERCOM_INTENCLR = SERCOM_USART_INT_INTENCLR_DRE_Msk;
         __disable_irq();
         usart_txTail = usart_txHead;
@@ -357,6 +405,9 @@ void usart_ui_service(uint32_t currentTick) {
             usart_refreshPending = 1U;
         } else if (usart_terminalPresent != 0U) {
             usart_lastRxTick = currentTick;
+            if (usart_remoteModeActive != 0U) {
+                usart_remote_push(rxByte);
+            }
         }
     }
 

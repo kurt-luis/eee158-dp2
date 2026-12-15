@@ -15,10 +15,10 @@ typedef enum {
 } system_mode_t;
 
 typedef enum {
-    LOCAL_OFF,
-    LOCAL_CW,
-    LOCAL_CCW
-} local_state_t;
+    MOTOR_OFF,
+    MOTOR_CW,
+    MOTOR_CCW
+} motor_cmd_t;
 
 typedef enum {
     LED_RGB_OFF = 0U,
@@ -84,10 +84,71 @@ static void update_rgb_led(led_rgb_mode_t mode, uint32_t currentTicks, led_rgb_m
     }
 }
 
-uint32_t calculate_target_speed(uint16_t adc_val) {
-    if (adc_val < 128) return 0;
-    if (adc_val > 895) return 1000;
-    return 20 + ((1000UL - 20) * (adc_val - 128)) / (895 - 128);
+uint32_t calculate_target_speed(uint16_t adcVal) {
+    if (adcVal < 128U) return 0UL;
+    if (adcVal > 895U) return 1000UL;
+    return 20UL + ((1000UL - 20UL) * (uint32_t)(adcVal - 128U)) / (895UL - 128UL);
+}
+
+static uint32_t calculate_remote_speed_hz(uint8_t speedPct) {
+    if (speedPct == 0U) {
+        return 0UL;
+    }
+    if (speedPct >= 100U) {
+        return 1000UL;
+    }
+    return (uint32_t)speedPct * 10UL;
+}
+
+static void update_motor_drive(motor_cmd_t motorCmd,
+                               uint32_t desiredSpeedHz,
+                               uint32_t currentTicks,
+                               int32_t *currentFreqHz,
+                               int32_t *targetFreqHz,
+                               uint32_t *lastRampTick) {
+    uint8_t currentDir = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1U : 0U;
+    uint8_t desiredDir = (motorCmd == MOTOR_CCW) ? 1U : 0U;
+
+    if (motorCmd == MOTOR_OFF) {
+        *targetFreqHz = 0;
+    } else {
+        if (currentDir != desiredDir) {
+            *targetFreqHz = 0;
+
+            if (*currentFreqHz == 0) {
+                if (desiredDir != 0U) {
+                    PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_DRV_DIR;
+                } else {
+                    PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_DRV_DIR;
+                }
+            }
+        } else {
+            *targetFreqHz = (int32_t)desiredSpeedHz;
+        }
+    }
+
+    if ((uint32_t)(currentTicks - *lastRampTick) >= 20UL) {
+        if (*currentFreqHz < *targetFreqHz) {
+            *currentFreqHz += 10;
+            if (*currentFreqHz > *targetFreqHz) {
+                *currentFreqHz = *targetFreqHz;
+            }
+        } else if (*currentFreqHz > *targetFreqHz) {
+            *currentFreqHz -= 10;
+            if (*currentFreqHz < *targetFreqHz) {
+                *currentFreqHz = *targetFreqHz;
+            }
+        }
+
+        stepper_set_speed((*currentFreqHz > 0 && *currentFreqHz < 20) ? 0 : *currentFreqHz);
+        *lastRampTick = currentTicks;
+    }
+
+    if ((motorCmd == MOTOR_OFF) && (*currentFreqHz == 0)) {
+        PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
+    } else {
+        PORT_SEC_REGS->GROUP[1].PORT_OUTSET = PIN_DRV_EN;
+    }
 }
 
 void board_gpio_init(void) {
@@ -122,197 +183,191 @@ int main(void) {
     i2c_ctrl_init();
     __enable_irq();
 
-    system_mode_t current_mode = MODE_TRIPPED;
-    local_state_t local_state = LOCAL_OFF;
+    system_mode_t currentMode = MODE_TRIPPED;
+    motor_cmd_t motorCmd = MOTOR_OFF;
 
-    uint32_t last_blink_tick = 0;
-    uint32_t last_ramp_tick = 0;
-    uint32_t rgb_phase_start = 0UL;
-    led_rgb_mode_t last_rgb_mode = LED_RGB_OFF;
+    uint32_t lastBlinkTick = 0UL;
+    uint32_t lastRampTick = 0UL;
+    uint32_t rgbPhaseStart = 0UL;
+    led_rgb_mode_t lastRgbMode = LED_RGB_OFF;
 
-    uint8_t sw2_last = 1U;
-    uint8_t joy_push_last = 1U;
-    uint16_t stable_adc_val = 0;
+    uint8_t sw2Last = 1U;
+    uint8_t joyPushLast = 1U;
+    uint16_t stableAdcVal = 0U;
+    uint8_t remoteSpeedPct = 0U;
 
-    int32_t current_freq_hz = 0;
-    int32_t target_freq_hz = 0;
+    int32_t currentFreqHz = 0;
+    int32_t targetFreqHz = 0;
 
-    uint32_t init_start = sys_ticks;
-    while ((uint32_t)(sys_ticks - init_start) < 5U) {
+    uint32_t initStart = sys_ticks;
+    while ((uint32_t)(sys_ticks - initStart) < 5U) {
         if (!ntrip_is_tripped()) {
-            current_mode = MODE_LOCAL;
+            currentMode = MODE_LOCAL;
             break;
         }
     }
 
     while (1) {
         __disable_irq();
-        uint32_t current_ticks = sys_ticks;
+        uint32_t currentTicks = sys_ticks;
         __enable_irq();
 
-        uint8_t is_tripped = ntrip_is_tripped();
+        uint8_t isTripped = ntrip_is_tripped();
 
-        uint16_t raw_adc = adc_read();
-        uint16_t adc_diff = (raw_adc > stable_adc_val) ? (raw_adc - stable_adc_val) : (stable_adc_val - raw_adc);
-        if (adc_diff >= 5U) {
-            stable_adc_val = raw_adc;
-        }
+        i2c_ctrl_service(currentTicks);
 
-        i2c_ctrl_service(current_ticks);
+        uint8_t sw2Curr = i2c_ctrl_is_pressed(I2C_BTN_SW2);
+        uint8_t joyLeftCurr = i2c_ctrl_is_pressed(I2C_BTN_JOY_LEFT);
+        uint8_t joyRightCurr = i2c_ctrl_is_pressed(I2C_BTN_JOY_RIGHT);
+        uint8_t joyPushCurr = i2c_ctrl_is_pressed(I2C_BTN_JOY_PUSH);
 
-        uint8_t sw2_curr = i2c_ctrl_is_pressed(I2C_BTN_SW2);
-        uint8_t joy_left_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_LEFT);
-        uint8_t joy_right_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_RIGHT);
-        uint8_t joy_push_curr = i2c_ctrl_is_pressed(I2C_BTN_JOY_PUSH);
-
-        if (is_tripped) {
-            current_mode = MODE_TRIPPED;
-        } else if ((current_mode != MODE_TRIPPED) &&
-                   (local_state == LOCAL_OFF) &&
-                   (current_freq_hz == 0) &&
+        if (isTripped) {
+            currentMode = MODE_TRIPPED;
+        } else if ((currentMode != MODE_TRIPPED) &&
+                   (motorCmd == MOTOR_OFF) &&
+                   (currentFreqHz == 0) &&
                    ((PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) == 0U) &&
-                   joy_push_curr && !joy_push_last &&
+                   joyPushCurr && !joyPushLast &&
                    i2c_ctrl_is_only_pressed(I2C_BTN_JOY_PUSH)) {
-            if (current_mode == MODE_LOCAL) {
-                current_mode = MODE_REMOTE;
+            if (currentMode == MODE_LOCAL) {
+                currentMode = MODE_REMOTE;
+                remoteSpeedPct = 0U;
+                motorCmd = MOTOR_OFF;
             } else {
-                current_mode = MODE_LOCAL;
+                currentMode = MODE_LOCAL;
+                motorCmd = MOTOR_OFF;
             }
         }
 
-        if (current_mode == MODE_TRIPPED) {
-            local_state = LOCAL_OFF;
-            current_freq_hz = 0;
-            target_freq_hz = 0;
+        if (currentMode != MODE_REMOTE) {
+            uint16_t rawAdc = adc_read();
+            uint16_t adcDiff = (rawAdc > stableAdcVal) ? (rawAdc - stableAdcVal) : (stableAdcVal - rawAdc);
+            if (adcDiff >= 5U) {
+                stableAdcVal = rawAdc;
+            }
+        }
+
+        usart_ui_set_remote_mode((currentMode == MODE_REMOTE) ? 1U : 0U);
+
+        if (currentMode == MODE_TRIPPED) {
+            motorCmd = MOTOR_OFF;
+            currentFreqHz = 0;
+            targetFreqHz = 0;
+            remoteSpeedPct = 0U;
             stepper_set_speed(0);
 
             PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
 
-            if (current_ticks - last_blink_tick >= 250) {
+            if ((uint32_t)(currentTicks - lastBlinkTick) >= 250UL) {
                 PORT_SEC_REGS->GROUP[0].PORT_OUTTGL = PIN_LED_CNANO;
-                last_blink_tick = current_ticks;
+                lastBlinkTick = currentTicks;
             }
 
-            if (sw2_curr && !sw2_last && !is_tripped) {
-                current_mode = MODE_LOCAL;
+            if (sw2Curr && !sw2Last && !isTripped) {
+                currentMode = MODE_LOCAL;
                 PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
+                usart_ui_set_remote_mode(0U);
             }
 
-        } else if (current_mode == MODE_LOCAL) {
+        } else if (currentMode == MODE_LOCAL) {
             PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
 
-            if (sw2_curr) {
-                local_state = LOCAL_OFF;
-            } else if (joy_left_curr && !joy_right_curr) {
-                local_state = LOCAL_CCW;
-            } else if (joy_right_curr && !joy_left_curr) {
-                local_state = LOCAL_CW;
+            if (sw2Curr) {
+                motorCmd = MOTOR_OFF;
+            } else if (joyLeftCurr && !joyRightCurr) {
+                motorCmd = MOTOR_CCW;
+            } else if (joyRightCurr && !joyLeftCurr) {
+                motorCmd = MOTOR_CW;
             }
 
-            uint8_t current_dir = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1 : 0;
-            uint8_t desired_dir = (local_state == LOCAL_CCW) ? 1 : 0;
+            update_motor_drive(motorCmd,
+                               calculate_target_speed(stableAdcVal),
+                               currentTicks,
+                               &currentFreqHz,
+                               &targetFreqHz,
+                               &lastRampTick);
 
-            if (local_state == LOCAL_OFF) {
-                target_freq_hz = 0;
-            } else {
-                if (current_dir != desired_dir) {
-                    target_freq_hz = 0;
+        } else if (currentMode == MODE_REMOTE) {
+            PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
 
-                    if (current_freq_hz == 0) {
-                        if (desired_dir) PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_DRV_DIR;
-                        else             PORT_SEC_REGS->GROUP[0].PORT_OUTCLR = PIN_DRV_DIR;
-                    }
-                } else {
-                    target_freq_hz = calculate_target_speed(stable_adc_val);
+            if (usart_ui_is_remote_input_allowed() != 0U) {
+                uint8_t remoteKey = 0U;
+                while (usart_ui_pop_remote_byte(&remoteKey)) {
+                    (void)remoteKey;
                 }
             }
 
-            if (current_ticks - last_ramp_tick >= 20) {
-                if (current_freq_hz < target_freq_hz) {
-                    current_freq_hz += 10;
-                    if (current_freq_hz > target_freq_hz) current_freq_hz = target_freq_hz;
-                } else if (current_freq_hz > target_freq_hz) {
-                    current_freq_hz -= 10;
-                    if (current_freq_hz < target_freq_hz) current_freq_hz = target_freq_hz;
-                }
-
-                stepper_set_speed((current_freq_hz > 0 && current_freq_hz < 20) ? 0 : current_freq_hz);
-                last_ramp_tick = current_ticks;
-            }
-
-            if (local_state == LOCAL_OFF && current_freq_hz == 0) {
-                PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
-            } else {
-                PORT_SEC_REGS->GROUP[1].PORT_OUTSET = PIN_DRV_EN;
-            }
-        } else if (current_mode == MODE_REMOTE) {
-            PORT_SEC_REGS->GROUP[0].PORT_OUTSET = PIN_LED_CNANO;
-            local_state = LOCAL_OFF;
-            current_freq_hz = 0;
-            target_freq_hz = 0;
-            stepper_set_speed(0);
-            PORT_SEC_REGS->GROUP[1].PORT_OUTCLR = PIN_DRV_EN;
+            update_motor_drive(motorCmd,
+                               calculate_remote_speed_hz(remoteSpeedPct),
+                               currentTicks,
+                               &currentFreqHz,
+                               &targetFreqHz,
+                               &lastRampTick);
         }
 
         usart_telemetry_t telemetry;
-        uint32_t user_freq_hz = calculate_target_speed(stable_adc_val);
-        int32_t effective_freq_hz = (current_freq_hz > 0 && current_freq_hz < 20) ? 0 : current_freq_hz;
-        int8_t ramped_mag = (int8_t)((effective_freq_hz + 5L) / 10L);
-        uint8_t dir_is_ccw = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1U : 0U;
-        uint8_t drv_enabled = (PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) ? 1U : 0U;
+        uint32_t userFreqHz = (currentMode == MODE_REMOTE)
+                                  ? calculate_remote_speed_hz(remoteSpeedPct)
+                                  : calculate_target_speed(stableAdcVal);
+        int32_t effectiveFreqHz = (currentFreqHz > 0 && currentFreqHz < 20) ? 0 : currentFreqHz;
+        int8_t rampedMag = (int8_t)((effectiveFreqHz + 5L) / 10L);
+        uint8_t dirIsCcw = (PORT_SEC_REGS->GROUP[0].PORT_OUT & PIN_DRV_DIR) ? 1U : 0U;
+        uint8_t drvEnabled = (PORT_SEC_REGS->GROUP[1].PORT_OUT & PIN_DRV_EN) ? 1U : 0U;
 
-        led_rgb_mode_t rgb_mode = LED_RGB_OFF;
-        if (current_mode == MODE_TRIPPED) {
-            rgb_mode = LED_RGB_OFF;
-        } else if (drv_enabled != 0U) {
-            rgb_mode = (effective_freq_hz == 0) ? LED_RGB_ZERO_SPEED : LED_RGB_RED;
-        } else if (current_mode == MODE_REMOTE) {
-            rgb_mode = (usart_ui_is_present() != 0U) ? LED_RGB_REMOTE_PRESENT : LED_RGB_REMOTE_ABSENT;
+        led_rgb_mode_t rgbMode = LED_RGB_OFF;
+        if (currentMode == MODE_TRIPPED) {
+            rgbMode = LED_RGB_OFF;
+        } else if (drvEnabled != 0U) {
+            rgbMode = (effectiveFreqHz == 0) ? LED_RGB_ZERO_SPEED : LED_RGB_RED;
+        } else if (currentMode == MODE_REMOTE) {
+            rgbMode = (usart_ui_is_present() != 0U) ? LED_RGB_REMOTE_PRESENT : LED_RGB_REMOTE_ABSENT;
         } else {
-            rgb_mode = LED_RGB_GREEN;
+            rgbMode = LED_RGB_GREEN;
         }
-        update_rgb_led(rgb_mode, current_ticks, &last_rgb_mode, &rgb_phase_start);
+        update_rgb_led(rgbMode, currentTicks, &lastRgbMode, &rgbPhaseStart);
 
-        if (current_mode == MODE_TRIPPED) {
+        if (currentMode == MODE_TRIPPED) {
             telemetry.controlMode = USART_CTRL_TRIPPED;
-        } else if (current_mode == MODE_REMOTE) {
+        } else if (currentMode == MODE_REMOTE) {
             telemetry.controlMode = USART_CTRL_REMOTE;
         } else {
             telemetry.controlMode = USART_CTRL_LOCAL;
         }
 
-        if (local_state == LOCAL_CW) {
+        if (motorCmd == MOTOR_CW) {
             telemetry.dirSetpoint = USART_DIR_CW;
-        } else if (local_state == LOCAL_CCW) {
+        } else if (motorCmd == MOTOR_CCW) {
             telemetry.dirSetpoint = USART_DIR_CCW;
         } else {
             telemetry.dirSetpoint = USART_DIR_OFF;
         }
 
-        telemetry.tripReason = (current_mode == MODE_TRIPPED) ? USART_TRIP_EXTERNAL : USART_TRIP_NONE;
-        telemetry.speedSetpointPct = (uint8_t)((user_freq_hz + 5UL) / 10UL);
+        telemetry.tripReason = (currentMode == MODE_TRIPPED) ? USART_TRIP_EXTERNAL : USART_TRIP_NONE;
+        telemetry.speedSetpointPct = (currentMode == MODE_REMOTE)
+                                         ? remoteSpeedPct
+                                         : (uint8_t)((userFreqHz + 5UL) / 10UL);
 
-        if ((current_mode == MODE_TRIPPED) || (effective_freq_hz == 0)) {
+        if ((currentMode == MODE_TRIPPED) || (effectiveFreqHz == 0)) {
             telemetry.rampedSpeedPct = 0;
         } else {
-            telemetry.rampedSpeedPct = dir_is_ccw ? ramped_mag : (int8_t)(-ramped_mag);
+            telemetry.rampedSpeedPct = dirIsCcw ? rampedMag : (int8_t)(-rampedMag);
         }
 
-        if ((current_mode == MODE_TRIPPED) || (drv_enabled == 0U)) {
+        if ((currentMode == MODE_TRIPPED) || (drvEnabled == 0U)) {
             telemetry.actualDir = USART_DIR_OFF;
-        } else if (effective_freq_hz == 0) {
+        } else if (effectiveFreqHz == 0) {
             telemetry.actualDir = USART_DIR_ZERO_SPEED;
         } else {
-            telemetry.actualDir = dir_is_ccw ? USART_DIR_CCW : USART_DIR_CW;
+            telemetry.actualDir = dirIsCcw ? USART_DIR_CCW : USART_DIR_CW;
         }
 
         telemetry.feedbackValid = 0U;
         telemetry.speedFeedbackPct = 0;
 
         usart_ui_update_telemetry(&telemetry);
-        usart_ui_service(current_ticks);
-        sw2_last = sw2_curr;
-        joy_push_last = joy_push_curr;
+        usart_ui_service(currentTicks);
+        sw2Last = sw2Curr;
+        joyPushLast = joyPushCurr;
     }
     return 0;
 }
